@@ -9,6 +9,65 @@ sys.path.append(os.path.realpath(__file__))
 from tdc import Oracle
 from time import time 
 
+
+class VinaDockingOracle:
+    def __init__(self, oracle_name, cpu=4, exhaustiveness=8, n_poses=10, seed=1):
+        import math
+        from meeko import MoleculePreparation, PDBQTWriterLegacy
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+        import tdc.metadata
+        import tdc.utils
+        from vina import Vina
+
+        self.name = oracle_name
+        self.exhaustiveness = exhaustiveness
+        self.n_poses = n_poses
+        self.seed = seed
+        self._math = math
+        self._Chem = Chem
+        self._AllChem = AllChem
+        self._MoleculePreparation = MoleculePreparation
+        self._PDBQTWriterLegacy = PDBQTWriterLegacy
+
+        pdb_id = oracle_name.split("_")[0]
+        box = tdc.metadata.docking_target_info[pdb_id]
+        tdc.utils.receptor_load(pdb_id, path="./oracle")
+        receptor_pdbqt = os.path.join("./oracle", f"{pdb_id}.pdbqt")
+        self.vina = Vina(sf_name="vina", cpu=cpu, seed=seed, verbosity=0)
+        self.vina.set_receptor(rigid_pdbqt_filename=receptor_pdbqt)
+        self.vina.compute_vina_maps(center=list(box["center"]), box_size=list(box["size"]))
+
+    def __call__(self, smiles):
+        try:
+            mol = self._Chem.MolFromSmiles(smiles)
+            if mol is None or mol.GetNumAtoms() == 0 or len(self._Chem.GetMolFrags(mol)) != 1:
+                return self._math.nan
+            conformer = self._Chem.AddHs(mol)
+            if self._AllChem.EmbedMolecule(conformer, randomSeed=self.seed) != 0:
+                return self._math.nan
+            if self._AllChem.MMFFOptimizeMolecule(conformer, maxIters=1000) != 0:
+                return self._math.nan
+            pdbqt, success, _ = self._PDBQTWriterLegacy.write_string(
+                self._MoleculePreparation().prepare(conformer)[0]
+            )
+            if not success:
+                return self._math.nan
+        except ValueError:
+            return self._math.nan
+        try:
+            self.vina.set_ligand_from_string(pdbqt)
+        except TypeError as error:
+            if "PDBQT parsing error" not in str(error):
+                raise
+            return self._math.nan
+        self.vina.dock(exhaustiveness=self.exhaustiveness, n_poses=self.n_poses)
+        energies = self.vina.energies(n_poses=1)
+        if len(energies) == 0:
+            return self._math.nan
+        energy = float(energies[0][0])
+        return energy if self._math.isfinite(energy) else self._math.nan
+
 def main():
     start_time = time() 
     parser = argparse.ArgumentParser()
@@ -66,7 +125,10 @@ def main():
             config_default = yaml.safe_load(open(args.config_default))
         except:
             config_default = yaml.safe_load(open(os.path.join(path_main, args.config_default)))
-        oracle = Oracle(name = oracle_name)
+        if oracle_name.endswith("_docking"):
+            oracle = VinaDockingOracle(oracle_name)
+        else:
+            oracle = Oracle(name = oracle_name)
         optimizer = Optimizer(args=args)
         if optimizer.mol_lm is not None:
             optimizer.mol_lm.task = [oracle_name]
