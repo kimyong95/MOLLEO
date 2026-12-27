@@ -13,8 +13,6 @@ rdBase.DisableLog('rdApp.error')
 import main.molleo.crossover as co, main.molleo.mutate as mu
 from main.optimizer import BaseOptimizer
 
-from main.molleo.mol_lm import MolCLIP
-from main.molleo.biot5 import BioT5
 from main.molleo.GPT4 import GPT4
 from .utils import get_fp_scores
 from .network import create_and_train_network, obtain_model_pred
@@ -74,8 +72,16 @@ class GB_GA_Optimizer(BaseOptimizer):
 
         self.mol_lm = None
         if args.mol_lm == "GPT-4":
-            self.mol_lm = GPT4()
+            self.mol_lm = GPT4(
+                model=args.model,
+                base_url=args.base_url,
+                api_key=args.api_key,
+                temperature=args.temperature,
+                max_tokens=args.max_tokens,
+                enable_thinking=args.enable_thinking,
+            )
         elif args.mol_lm == "BioT5":
+            from main.molleo.biot5 import BioT5
             self.mol_lm = BioT5()
 
         self.args = args

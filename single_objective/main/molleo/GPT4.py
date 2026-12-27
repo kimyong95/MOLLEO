@@ -1,30 +1,50 @@
-import openai
+import os
+import random
 import re
+import httpx
+from openai import OpenAI
 from rdkit import Chem
 import main.molleo.crossover as co, main.molleo.mutate as mu
-openai.api_type = "azure"
-openai.api_base = 
-openai.api_version = "2023-07-01-preview"
-openai.api_key = 
-import random
 MINIMUM = 1e-10
 
-def query_LLM(question, model="gpt-4", temperature=0.0):
+
+def _make_client(base_url=None, api_key=None):
+    base_url = base_url or os.environ.get("OPENAI_BASE_URL")
+    api_key = api_key or os.environ.get("OPENAI_API_KEY", "EMPTY")
+    proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or os.environ.get("TAILSCALE_HTTP_PROXY")
+    http_client = httpx.Client(proxy=proxy) if proxy else None
+    return OpenAI(api_key=api_key, base_url=base_url, http_client=http_client)
+
+
+def query_LLM(
+    question,
+    model="qwen4-35b-a3b",
+    temperature=0.7,
+    max_tokens=8192,
+    base_url=None,
+    api_key=None,
+    enable_thinking=False,
+    client=None,
+):
+    client = client or _make_client(base_url, api_key)
     message = [{"role": "system", "content": "You are a helpful agent who can answer the question based on your molecule knowledge."}]
 
     prompt1 = question
     message.append({"role": "user", "content": prompt1})
 
     params = {
-        "engine": , #Please use your own open engine
-        "max_tokens": 2048,
+        "model": model,
+        "max_tokens": max_tokens,
         "temperature": temperature,
-        "messages": message
+        "messages": message,
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": enable_thinking}},
     }
 
+    response = ""
     for retry in range(3):
         try:
-            response = openai.ChatCompletion.create(**params)["choices"][0]["message"]["content"]
+            completion = client.chat.completions.create(**params)
+            response = completion.choices[0].message.content or ""
             message.append({"role": "assistant", "content": response})
             break
         except Exception as e:
@@ -35,8 +55,16 @@ def query_LLM(question, model="gpt-4", temperature=0.0):
     return message, response
 
 class GPT4:
-    def __init__(self):
+    def __init__(self, model=None, base_url=None, api_key=None, temperature=0.7, max_tokens=8192, enable_thinking=False):
+        self.model = model or os.environ.get("OPENAI_MODEL", "qwen4-35b-a3b")
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.enable_thinking = enable_thinking
+        self.client = _make_client(base_url, api_key)
         self.task2description = {
+                '3pbl_docking': 'I have two molecules and their docking scores against the dopamine type 3 receptor (DRD3). The score is the negated AutoDock Vina docking score in kcal/mol; higher is better.\n\n',
+                '2rgp_docking': 'I have two molecules and their docking scores against the epidermal growth factor receptor (EGFR). The score is the negated AutoDock Vina docking score in kcal/mol; higher is better.\n\n',
+                '3eml_docking': 'I have two molecules and their docking scores against the adenosine A2A receptor. The score is the negated AutoDock Vina docking score in kcal/mol; higher is better.\n\n',
                 'qed': 'I have two molecules and their QED scores. The QED score measures the drug-likeness of the molecule.\n\n',
                 'jnk3': 'I have two molecules and their JNK3 scores. The JNK3 score measures a molecular\'s biological activity against JNK3.\n\n',
                 'drd2': 'I have two molecules and their DRD2 scores. The DRD2 score measures a molecule\'s biological activity against a biological target named the dopamine type 2 receptor (DRD2).\n\n',
@@ -49,6 +77,9 @@ class GPT4:
                 'mestranol_similarity': 'I have two molecules and their mestranol similarity scores. The mestranol similarity score measures a molecule\'s Tanimoto similarity with Mestranol.\n\n',
                 }
         self.task2objective = {
+                '3pbl_docking': 'Please propose a new molecule that has a higher negated AutoDock Vina docking score (stronger binding to DRD3). You can either make crossover and mutations based on the given molecules or just propose a new molecule based on your knowledge.\n\n',
+                '2rgp_docking': 'Please propose a new molecule that has a higher negated AutoDock Vina docking score (stronger binding to EGFR). You can either make crossover and mutations based on the given molecules or just propose a new molecule based on your knowledge.\n\n',
+                '3eml_docking': 'Please propose a new molecule that has a higher negated AutoDock Vina docking score (stronger binding to the adenosine A2A receptor). You can either make crossover and mutations based on the given molecules or just propose a new molecule based on your knowledge.\n\n',
                 'qed': 'Please propose a new molecule that has a higher QED score. You can either make crossover and mutations based on the given molecules or just propose a new molecule based on your knowledge.\n\n',
                 'jnk3': 'Please propose a new molecule that has a higher JNK3 score. You can either make crossover and mutations based on the given molecules or just propose a new molecule based on your knowledge.\n\n',
                 'drd2': 'Please propose a new molecule that has a higher DRD2 score. You can either make crossover and mutations based on the given molecules or just propose a new molecule based on your knowledge.\n\n',
@@ -67,8 +98,9 @@ class GPT4:
 
     def edit(self, mating_tuples, mutation_rate):
         task = self.task
-        task_definition = self.task2description[task[0]]
-        task_objective = self.task2objective[task[0]]
+        task_name = task[0] if isinstance(task, (list, tuple)) else task
+        task_definition = self.task2description[task_name]
+        task_objective = self.task2objective[task_name]
 
         parent = []
         parent.append(random.choice(mating_tuples))
@@ -81,8 +113,15 @@ class GPT4:
                 tu = '\n[' + Chem.MolToSmiles(parent_mol[i]) + ',' + str(parent_scores[i]) + ']'
                 mol_tuple = mol_tuple + tu
             prompt = task_definition + mol_tuple + task_objective + self.requirements
-            _, r = query_LLM(prompt)
-            proposed_smiles = re.search(r'\\box\{(.*?)\}', r).group(1)
+            _, r = query_LLM(
+                prompt,
+                model=self.model,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
+                enable_thinking=self.enable_thinking,
+                client=self.client,
+            )
+            proposed_smiles = re.search(r'\\box(?:ed)?\{(.*?)\}', r).group(1)
             proposed_smiles = sanitize_smiles(proposed_smiles)
             print(proposed_smiles)
             assert proposed_smiles != None

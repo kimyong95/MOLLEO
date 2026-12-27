@@ -20,6 +20,12 @@ def main():
     parser.add_argument('--n_jobs', type=int, default=-1)
     parser.add_argument('--output_dir', type=str, default=None)
     parser.add_argument('--mol_lm', type=str, default=None, choices=[None, "BioT5", "MoleculeSTM", "GPT-4"])
+    parser.add_argument('--model', type=str, default=os.environ.get("OPENAI_MODEL", "qwen4-35b-a3b"))
+    parser.add_argument('--base_url', type=str, default=None, help="OpenAI-compatible API base URL (or set OPENAI_BASE_URL)")
+    parser.add_argument('--api_key', type=str, default=None, help="API key (defaults to OPENAI_API_KEY or EMPTY)")
+    parser.add_argument('--temperature', type=float, default=0.7)
+    parser.add_argument('--max_tokens', type=int, default=8192)
+    parser.add_argument('--enable_thinking', action='store_true', default=False)
     parser.add_argument('--bin_size', type=int, default=100)
     parser.add_argument('--patience', type=int, default=5)
     parser.add_argument('--max_oracle_calls', type=int, default=10000)
@@ -62,6 +68,8 @@ def main():
             config_default = yaml.safe_load(open(os.path.join(path_main, args.config_default)))
         oracle = Oracle(name = oracle_name)
         optimizer = Optimizer(args=args)
+        if optimizer.mol_lm is not None:
+            optimizer.mol_lm.task = [oracle_name]
         print(config_default)
 
 
